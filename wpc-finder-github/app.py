@@ -87,6 +87,24 @@ async def settle(page):
     try: await page.wait_for_load_state("networkidle", timeout=15000)
     except Exception: pass
 
+async def dismiss_modals(page, rounds=4):
+    """'커스터마이징 장착 차량' 등 안내창의 OK 버튼을 자동으로 누른다."""
+    for _ in range(rounds):
+        clicked = False
+        for fr in page.frames:
+            for loc in (fr.get_by_role("button", name=re.compile(r"^\s*OK\s*$", re.I)),
+                        fr.locator("text=/^\\s*OK\\s*$/")):
+                try:
+                    if await loc.count() and await loc.first.is_visible():
+                        await loc.first.click(timeout=3000)
+                        clicked = True
+                        await asyncio.sleep(1)
+                        break
+                except Exception:
+                    pass
+        if not clicked:
+            break
+
 async def lookup_one(ctx, page, vin, shot):
     # 개인정보 수정 → 차대번호 저장
     await page.goto(LOGIN_URL, wait_until="domcontentloaded"); await settle(page)
@@ -121,26 +139,44 @@ async def lookup_one(ctx, page, vin, shot):
         await asyncio.sleep(1)
     if not cat: raise RuntimeError("WPC 카탈로그 화면을 찾지 못했습니다(차대번호 확인).")
     try:
-        await cat.get_by_text("일렉트릭", exact=True).first.click(); await settle(cat)
-        await cat.get_by_text("헤드 램프").first.click(); await settle(cat)
         await asyncio.sleep(2)
+        await dismiss_modals(cat)
+        await cat.get_by_text("일렉트릭", exact=True).first.click(); await settle(cat)
+        await dismiss_modals(cat)
+        hl = cat.get_by_text("헤드 램프", exact=True)
+        if await hl.count() == 0:
+            hl = cat.get_by_text("헤드 램프")
+        await hl.first.click(); await settle(cat)
+        await dismiss_modals(cat)
+        await asyncio.sleep(2)
+        await dismiss_modals(cat)
         await shot(cat, f"{vin}_headlamp")
-        rows = []
+        found = {}
         for fr in cat.frames:
-            try: rows += await fr.locator("tr, li").all_inner_texts()
-            except Exception: pass
+            try:
+                trs = await fr.locator("tr, [role=row]").all()
+            except Exception:
+                continue
+            for tr in trs:
+                try:
+                    cells = [c.strip() for c in await tr.locator(
+                        "td, th, [role=cell], [role=gridcell]").all_inner_texts()]
+                except Exception:
+                    continue
+                for t in TARGETS:
+                    name_cell = next((c for c in cells if t in norm(c)), None)
+                    if not name_cell:
+                        continue
+                    for c in cells:
+                        k = re.sub(r"[\s-]", "", c).upper()
+                        if c is not name_cell and re.fullmatch(r"[0-9A-Z]{9,13}", k) and re.search(r"\d", k):
+                            found[(t, k)] = {"name": t, "part_no": c.strip()}
+                            break
     finally:
         for pg in list(ctx.pages):  # 다음 차량을 위해 부가 창 정리
             if pg is not page:
                 try: await pg.close()
                 except Exception: pass
-    found = {}
-    for r in rows:
-        n = norm(r)
-        for t in TARGETS:
-            if t in n:
-                m = PART_RE.findall(r.upper())
-                if m: found[(t, m[0])] = {"name": t, "part_no": m[0]}
     return list(found.values())
 
 async def run(req: Req):
