@@ -25,6 +25,8 @@ class Req(BaseModel):
     user_id: str
     password: str
     vins: List[str]
+    maker: str = "auto"   # auto | hyundai | kia
+    price_right: bool = False
     debug: bool = False
 
 def norm(s: str) -> str:
@@ -87,6 +89,64 @@ async def settle(page):
     try: await page.wait_for_load_state("networkidle", timeout=15000)
     except Exception: pass
 
+PRICE_URL = "https://www.mobis-as.com/simple_search_part.do"
+MONEY = re.compile(r"\d{1,3}(?:,\d{3})+|\d{4,}")
+
+def detect_maker(vin, maker):
+    if maker in ("hyundai", "kia"):
+        return maker
+    if vin.startswith("KN"): return "kia"
+    if vin.startswith("KM"): return "hyundai"
+    return None
+
+async def read_price(pg):
+    """결과표에서 '가격(부가세포함)' 열의 값을 읽는다."""
+    for fr in pg.frames:
+        try:
+            ths = fr.locator("th", has_text="부가세")
+            if await ths.count():
+                th = ths.first
+                idx = await th.evaluate("e => Array.prototype.indexOf.call(e.parentElement.children, e)")
+                rows = th.locator("xpath=ancestor::table[1]").locator("tbody tr")
+                for i in range(await rows.count()):
+                    cells = await rows.nth(i).locator("td").all_inner_texts()
+                    if len(cells) > idx and MONEY.search(cells[idx]):
+                        return MONEY.search(cells[idx]).group() + "원"
+                    for c in cells:
+                        if re.search(r"\d,\d{3}", c):
+                            return MONEY.search(c).group() + "원"
+        except Exception:
+            pass
+    for fr in pg.frames:
+        try:
+            t = await fr.locator("body").inner_text()
+            m = re.search(r"부가세\s*포함\)?\s*[\r\n]+\s*([\d,]{4,})", t)
+            if m: return m.group(1) + "원"
+        except Exception:
+            pass
+    return None
+
+async def price_for(ctx, maker, part_no, shot, tag):
+    pg = await ctx.new_page()
+    try:
+        await pg.goto(PRICE_URL, wait_until="domcontentloaded"); await settle(pg)
+        await pg.get_by_text("부품번호로 검색", exact=True).first.click()
+        await pg.get_by_text("현대" if maker == "hyundai" else "기아", exact=True).first.click()
+        await asyncio.sleep(1)
+        inp = pg.get_by_placeholder(re.compile("부품번호"))
+        if await inp.count() == 0:
+            inp = pg.locator("input[type=text]:visible")
+            inp = inp.last if await inp.count() else inp
+        await inp.first.fill(re.sub(r"[\s-]", "", part_no).upper())
+        await pg.get_by_text("검색하기", exact=True).first.click()
+        await settle(pg); await asyncio.sleep(2)
+        await shot(pg, f"{tag}_price_{part_no}")
+        return await read_price(pg) or "조회불가"
+    except Exception as e:
+        return f"오류: {str(e)[:40]}"
+    finally:
+        await pg.close()
+
 async def dismiss_modals(page, rounds=4):
     """'커스터마이징 장착 차량' 등 안내창의 OK 버튼을 자동으로 누른다."""
     for _ in range(rounds):
@@ -105,7 +165,7 @@ async def dismiss_modals(page, rounds=4):
         if not clicked:
             break
 
-async def lookup_one(ctx, page, vin, shot):
+async def lookup_one(ctx, page, vin, shot, maker="auto", price_right=False):
     # 개인정보 수정 → 차대번호 저장
     await page.goto(LOGIN_URL, wait_until="domcontentloaded"); await settle(page)
     await page.get_by_text("개인정보 수정").first.click(); await settle(page)
@@ -177,7 +237,20 @@ async def lookup_one(ctx, page, vin, shot):
             if pg is not page:
                 try: await pg.close()
                 except Exception: pass
-    return list(found.values())
+    parts = list(found.values())
+    mk = detect_maker(vin, maker)
+    cache = {}
+    for p in parts:
+        want = ("좌측" in p["name"]) or price_right
+        if not want:
+            p["price"] = "-"
+        elif not mk:
+            p["price"] = "제조사 선택 필요"
+        else:
+            if p["part_no"] not in cache:
+                cache[p["part_no"]] = await price_for(ctx, mk, p["part_no"], shot, vin)
+            p["price"] = cache[p["part_no"]]
+    return parts
 
 async def run(req: Req):
     shots, results = [], []
@@ -202,7 +275,7 @@ async def run(req: Req):
                 raise RuntimeError("로그인 실패: 아이디/비밀번호를 확인하세요.")
             for vin in req.vins:  # 로그인은 한 번만, 차량별로 반복
                 try:
-                    results.append({"vin": vin, "parts": await lookup_one(ctx, page, vin, shot), "error": None})
+                    results.append({"vin": vin, "parts": await lookup_one(ctx, page, vin, shot, req.maker, req.price_right), "error": None})
                 except Exception as e:
                     results.append({"vin": vin, "parts": [], "error": str(e)})
             return {"results": results, "screenshots": shots}
