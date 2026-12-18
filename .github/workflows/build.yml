@@ -1,0 +1,25 @@
+name: build-exe
+on:
+  workflow_dispatch:
+  push:
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: wpc-finder-github
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt pyinstaller
+      - run: >
+          pyinstaller --onefile --name WPC-Finder
+          --collect-all playwright --collect-submodules uvicorn
+          --hidden-import multipart --collect-all rapidocr_onnxruntime --collect-all onnxruntime
+          --add-data "static;static" launcher.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WPC-Finder
+          path: wpc-finder-github/dist/WPC-Finder.exe
