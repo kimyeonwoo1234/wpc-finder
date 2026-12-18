@@ -14,9 +14,16 @@ td,th{border:1px solid #ddd;padding:8px;text-align:left}.err{color:#c00}.note{fo
 <p class="note">본인의 모비스 계정으로 조회하며 계정 정보는 저장되지 않습니다. 단, 조회 시 본인 계정의 차대번호가 해당 차량으로 변경됩니다.</p>
 <input id="uid" placeholder="모비스 아이디" autocomplete="username">
 <input id="pw" type="password" placeholder="비밀번호" autocomplete="current-password">
+<div class="note">제조사 (자동: 차대번호 앞글자 KM=현대, KN=기아)</div>
+<div style="margin:4px 0 8px">
+<label><input type="radio" name="maker" value="auto" checked style="width:auto"> 자동</label>&nbsp;
+<label><input type="radio" name="maker" value="hyundai" style="width:auto"> 현대</label>&nbsp;
+<label><input type="radio" name="maker" value="kia" style="width:auto"> 기아</label>
+</div>
 <textarea id="vins" placeholder="차대번호 (한 줄에 하나, 최대 10대)&#10;KNAFB81BFVS205000"></textarea>
 <label class="note">또는 파일/사진 올리기 (txt, csv, xlsx, jpg, png)</label>
 <input id="file" type="file" accept=".txt,.csv,.xlsx,.jpg,.jpeg,.png,.webp,.bmp">
+<label class="note"><input type="checkbox" id="pr" style="width:auto"> 우측 부품 가격도 조회 (기본은 좌측만)</label><br>
 <label class="note"><input type="checkbox" id="dbg" style="width:auto"> 디버그 스크린샷</label>
 <button id="go">조회</button>
 <div id="out"></div>
@@ -38,15 +45,15 @@ $("go").onclick=async()=>{
   try{
     const vins=$("vins").value.split(/[\s,;]+/).filter(Boolean);
     const r=await fetch("/api/search",{method:"POST",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({user_id:$("uid").value,password:$("pw").value,vins,debug:$("dbg").checked})});
+      body:JSON.stringify({user_id:$("uid").value,password:$("pw").value,vins,maker:document.querySelector("input[name=maker]:checked").value,price_right:$("pr").checked,debug:$("dbg").checked})});
     const d=await r.json(); if(!r.ok) throw new Error(d.detail||"오류");
-    let h="",csv="차대번호,부품명,품번\n";
+    let h="",csv="차대번호,부품명,품번,가격(VAT포함)\n";
     d.results.forEach(x=>{
       h+=`<h4>${x.vin}</h4>`;
       if(x.error) h+=`<p class="err">${x.error}</p>`;
       else if(!x.parts.length) h+="<p>해당 품목을 찾지 못했습니다.</p>";
-      else{h+="<table><tr><th>부품명</th><th>품번</th></tr>"+x.parts.map(p=>{csv+=`${x.vin},${p.name},${p.part_no}\n`;
-        return `<tr><td>${p.name}</td><td><b>${p.part_no}</b></td></tr>`}).join("")+"</table>"}
+      else{h+="<table><tr><th>부품명</th><th>품번</th><th>가격(VAT포함)</th></tr>"+x.parts.map(p=>{csv+=`${x.vin},${p.name},${p.part_no},${p.price||""}\n`;
+        return `<tr><td>${p.name}</td><td><b>${p.part_no}</b></td><td>${p.price||""}</td></tr>`}).join("")+"</table>"}
     });
     h+=`<p><a download="wpc_result.csv" href="data:text/csv;charset=utf-8,%EF%BB%BF${encodeURIComponent(csv)}">CSV 다운로드</a></p>`;
     (d.screenshots||[]).forEach(s=>h+=`<p class="note">${s.name}</p><img style="width:100%" src="data:image/png;base64,${s.png}">`);
