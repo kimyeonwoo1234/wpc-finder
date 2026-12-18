@@ -22,6 +22,7 @@ td,th{border:1px solid #ddd;padding:8px;text-align:left}.err{color:#c00}.note{fo
 </div>
 <textarea id="vins" placeholder="차대번호 (한 줄에 하나, 최대 10대)&#10;KNAFB81BFVS205000"></textarea>
 <label class="note">또는 파일/사진 올리기 (txt, csv, xlsx, jpg, png)</label>
+<label class="note"><input type="checkbox" id="auto" checked style="width:auto"> 파일/사진 인식 후 바로 조회</label>
 <input id="file" type="file" accept=".txt,.csv,.xlsx,.jpg,.jpeg,.png,.webp,.bmp">
 <label class="note"><input type="checkbox" id="pr" style="width:auto"> 우측 부품 가격도 조회 (기본은 좌측만)</label><br>
 <label class="note"><input type="checkbox" id="dbg" style="width:auto"> 디버그 스크린샷</label>
@@ -37,10 +38,15 @@ $("file").onchange=async e=>{
     const r=await fetch("/api/extract",{method:"POST",body:fd}); const d=await r.json();
     if(!r.ok) throw new Error(d.detail);
     $("vins").value=d.vins.join("\n");
-    $("out").innerHTML=`<p class="note">${d.vins.length}개 인식됨. 사진인 경우 오인식이 있을 수 있으니 위 칸에서 꼭 확인/수정하세요.</p>`;
+    if($("auto").checked && $("uid").value && $("pw").value){
+      runSearch();   // 인식 직후 바로 조회
+    }else{
+      $("out").innerHTML=`<p class="note">${d.vins.length}개 인식됨. ${$("auto").checked?"아이디/비밀번호를 입력한 뒤 조회를 눌러주세요.":"위 칸에서 확인/수정 후 조회를 눌러주세요."}</p>`;
+    }
   }catch(err){$("out").innerHTML=`<p class="err">${err.message}</p>`}
 };
-$("go").onclick=async()=>{
+async function runSearch(){
+  if($("go").disabled) return;
   $("out").textContent="조회 중... (차량당 30~90초)"; $("go").disabled=true;
   try{
     const vins=$("vins").value.split(/[\s,;]+/).filter(Boolean);
@@ -60,5 +66,6 @@ $("go").onclick=async()=>{
     $("out").innerHTML=h;
   }catch(e){$("out").innerHTML=`<p class="err">${e.message}</p>`}
   $("go").disabled=false;
-};
+}
+$("go").onclick=runSearch;
 </script></body></html>
