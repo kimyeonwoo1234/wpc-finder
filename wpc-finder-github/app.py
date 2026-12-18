@@ -33,14 +33,48 @@ def norm(s: str) -> str:
     return re.sub(r"\s", "", s.replace("－", "-").replace("–", "-").replace("―", "-"))
 
 # ---------- 차대번호 추출 (파일/사진) ----------
-def find_vins(text: str) -> List[str]:
-    out = []
+def _hamming(a, b):
+    return sum(x != y for x, y in zip(a, b))
+
+def find_vins(text: str, fuzzy: bool = False) -> List[str]:
+    """텍스트에서 차대번호(17자리)를 찾는다.
+    - 한글 라벨 등이 영문자로 오인식되어 앞에 붙어도, KM/KN/KL로 시작하는 위치부터 17자를 잡는다.
+    - fuzzy=True(사진 OCR): 여러 번 읽은 결과 중 거의 같은데 덜 나온 것은 오인식으로 보고 합친다.
+    """
+    chunks = []
     for line in text.upper().splitlines():
         for chunk in re.split(r"[,\t;|]", line):
             c = re.sub(r"[^A-Z0-9]", "", chunk)
             c = c.replace("O", "0").replace("Q", "0").replace("I", "1")  # VIN엔 O,Q,I 없음
-            out += VIN_RE.findall(c)
-    return list(dict.fromkeys(out))
+            if c:
+                chunks.append(c)
+    cands = [(c, None) for c in chunks]
+    # 두 줄로 쪼개진 경우: 줄 경계에 걸친 창만 인정 (이중 집계 방지)
+    cands += [(chunks[i] + chunks[i + 1], len(chunks[i])) for i in range(len(chunks) - 1)]
+    counts = {}
+    for c, bound in cands:
+        wins = [i for i in range(len(c) - 16) if VIN_RE.fullmatch(c[i:i + 17])]
+        if bound is not None:
+            wins = [i for i in wins if i < bound < i + 17]
+        good = [i for i in wins if c[i:i + 2] in ("KM", "KN", "KL")]
+        joined = bound is not None
+        pick = good if (good or joined) else wins[:1]
+        last_end = 0
+        for i in pick:
+            if i >= last_end:
+                v = c[i:i + 17]
+                counts[v] = counts.get(v, 0) + 1
+                last_end = i + 17
+    vins = list(counts)
+    if fuzzy:
+        vins.sort(key=lambda v: -counts[v])
+        kept = []
+        for v in vins:
+            if any(_hamming(v, k) <= 3 and counts[v] < counts[k] for k in kept):
+                continue
+            kept.append(v)
+        vins = kept
+    return vins
 
 _ocr = None
 def ocr_image(data: bytes) -> str:
@@ -65,10 +99,11 @@ def ocr_image(data: bytes) -> str:
 @app.post("/api/extract")
 async def extract(file: UploadFile = File(...)):
     data = await file.read()
+    fuzzy = False
     name = (file.filename or "").lower()
     try:
         if name.endswith((".jpg", ".jpeg", ".png", ".webp", ".bmp")):
-            text = ocr_image(data)
+            text = ocr_image(data); fuzzy = True
         elif name.endswith(".xlsx"):
             from openpyxl import load_workbook
             wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
@@ -79,7 +114,7 @@ async def extract(file: UploadFile = File(...)):
             except UnicodeDecodeError: text = data.decode("cp949", errors="ignore")
     except Exception as e:
         raise HTTPException(400, f"파일을 읽지 못했습니다: {e}")
-    vins = find_vins(text)[:MAX_VINS]
+    vins = find_vins(text, fuzzy)[:MAX_VINS]
     if not vins:
         raise HTTPException(404, "차대번호(17자리)를 찾지 못했습니다. 사진이 흐리면 직접 입력해 주세요.")
     return {"vins": vins}
